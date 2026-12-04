@@ -80,8 +80,8 @@
     background:var(--card);color:var(--ink);font:inherit;font-size:16px}
   textarea{min-height:64px;resize:vertical}
   .hint{font-size:12px;color:var(--ink2);margin-top:5px}
-  .seg{display:flex;gap:6px;margin-top:5px}
-  .seg button{flex:1;padding:11px 4px;border:1px solid var(--line);background:var(--card);
+  .seg{display:flex;gap:6px;margin-top:5px;flex-wrap:wrap}
+  .seg button{flex:1 1 28%;min-width:92px;padding:11px 4px;border:1px solid var(--line);background:var(--card);
     color:var(--ink2);border-radius:9px;font:inherit;font-size:14px;cursor:pointer}
   .seg button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);
     color:var(--ink);font-weight:500}
@@ -139,14 +139,17 @@
 
   <label for="fPrice">値段（任意）</label>
   <input type="number" id="fPrice" inputmode="numeric" min="0" step="1" placeholder="空でもOK">
-  <div class="hint" id="waitHint">値段から待ち時間が決まります</div>
+  <div class="hint">空でもOK。入れると待ち時間が自動で決まります</div>
 
   <label>待つ時間</label>
   <div class="seg" id="segWait">
-    <button type="button" data-h="24">24時間</button>
-    <button type="button" data-h="48">48時間</button>
-    <button type="button" data-h="72">72時間</button>
+    <button type="button" data-w="24">24時間</button>
+    <button type="button" data-w="48">48時間</button>
+    <button type="button" data-w="72">72時間</button>
+    <button type="button" data-w="168">1週間</button>
+    <button type="button" data-w="month">1ヶ月</button>
   </div>
+  <div class="hint" id="dueHint"></div>
 
   <details style="margin-top:14px">
     <summary style="font-size:14px;color:var(--ink2);cursor:pointer">URL・メモを足す（任意）</summary>
@@ -219,13 +222,43 @@ const el = (tag, cls, txt) => {
   return e;
 };
 
-function waitFor(price) {
-  if (price == null) return 24;
-  if (price < 3000) return 24;
-  if (price < 10000) return 48;
-  return 72;
+const WD = ["日","月","火","水","木","金","土"];
+const WAITS = [
+  { v: "24",  label: "24時間" },
+  { v: "48",  label: "48時間" },
+  { v: "72",  label: "72時間" },
+  { v: "168", label: "1週間" },
+  { v: "month", label: "1ヶ月" }
+];
+function waitLabel(w) {
+  const f = WAITS.find((x) => x.v === String(w));
+  return f ? f.label : String(w) + "時間";
 }
-function dueAt(it) { return it.addedAt + it.waitHours * H; }
+// カレンダー通りの1ヶ月。月末はその月の最終日に寄せる
+// （1/31 → 2/28、2/29、1/30 → 2/28 など。日数固定ではない）
+function addMonths(ts, n) {
+  const day = new Date(ts).getDate();
+  const t = new Date(ts);
+  t.setMonth(t.getMonth() + n);
+  if (t.getDate() !== day) t.setDate(0);
+  return t.getTime();
+}
+function computeDue(from, wait) {
+  return String(wait) === "month" ? addMonths(from, 1) : from + Number(wait) * H;
+}
+function fmtDue(ts) {
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}月${d.getDate()}日(${WD[d.getDay()]}) `
+    + `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+function waitFor(price) {
+  if (price == null) return "24";
+  if (price < 3000) return "24";
+  if (price < 10000) return "48";
+  return "72";
+}
+// 古い項目（dueAt なし）もそのまま読めるようにする
+function dueAt(it) { return it.dueAt || (it.addedAt + (it.waitHours || 24) * H); }
 function phase(it) {
   if (it.status !== "waiting") return it.status;
   return Date.now() >= dueAt(it) ? "pending" : "waiting";
@@ -233,6 +266,11 @@ function phase(it) {
 function remainText(it) {
   const ms = dueAt(it) - Date.now();
   if (ms <= 0) return "判断できます";
+  const day = Math.floor(ms / 86400000);
+  if (day >= 1) {
+    const h = Math.floor((ms - day * 86400000) / H);
+    return `あと${day}日` + (h ? `${h}時間` : "");
+  }
   const h = Math.floor(ms / H), m = Math.floor((ms % H) / 60000);
   return h >= 1 ? `あと${h}時間` : `あと${m}分`;
 }
@@ -393,7 +431,8 @@ function cardWaiting(it) {
   c.append(head(it));
   const m = el("div", "meta");
   m.append(el("span", "rem", remainText(it)));
-  m.append(el("span", null, `${it.waitHours}時間待ち・${fmtDate(it.addedAt)}追加`));
+  m.append(el("span", null, `${waitLabel(it.wait || it.waitHours)}待ち`));
+  m.append(el("span", null, `${fmtDue(dueAt(it))} に判断`));
   reChip(it, m);
   c.append(m);
 
@@ -429,7 +468,8 @@ function cardPending(it) {
   const m = el("div", "meta");
   const over = Math.floor((Date.now() - dueAt(it)) / H);
   const left = AUTO_SKIP_H - over;
-  m.append(el("span", null, `${it.waitHours}時間経ちました` + (left > 0 ? `・あと${left}時間で自動的に見送り` : "")));
+  m.append(el("span", null, `${waitLabel(it.wait || it.waitHours)}経ちました`
+    + (left > 0 ? `・あと${left}時間で自動的に見送り` : "")));
   reChip(it, m);
   c.append(m);
   c.append(el("div", "ask", "まだ欲しい？"));
@@ -474,16 +514,20 @@ function cardHistory(it) {
 }
 
 /* ---------- actions ---------- */
-function addItem({ name, price, url, note, waitHours }) {
+function addItem({ name, price, url, note, wait }) {
   const n = norm(name);
   const prev = S.items.filter((i) => norm(i.name) === n && i.status !== "waiting").length;
+  const p = (price === "" || price == null || isNaN(price)) ? null : Number(price);
+  const w = String(wait || waitFor(p));
+  const now = Date.now();
   S.items.push({
-    id: uid(), name: name.trim(),
-    price: (price === "" || price == null || isNaN(price)) ? null : Number(price),
+    id: uid(), name: name.trim(), price: p,
     url: (url || "").trim() || null,
     note: (note || "").trim() || null,
-    addedAt: Date.now(),
-    waitHours: waitHours || waitFor(price == null || price === "" ? null : Number(price)),
+    addedAt: now,
+    wait: w,
+    waitHours: w === "month" ? null : Number(w),
+    dueAt: computeDue(now, w),
     status: "waiting", decidedAt: null, dest: null,
     autoSkipped: false, reAddCount: prev + 1
   });
@@ -509,15 +553,20 @@ function paintWaitSeg() {
   const auto = waitFor(p === "" ? null : Number(p));
   const active = chosenWait || auto;
   $("#segWait").querySelectorAll("button").forEach((b) => {
-    b.setAttribute("aria-pressed", String(Number(b.dataset.h) === active));
+    b.setAttribute("aria-pressed", String(b.dataset.w === active));
   });
-  $("#waitHint").textContent = chosenWait
-    ? `${chosenWait}時間（手動）`
-    : (p === "" ? "値段が空なので24時間" : `値段から自動で${auto}時間`);
+  const due = computeDue(Date.now(), active);
+  const dh = $("#dueHint");
+  dh.textContent = "";
+  dh.append(el("b", null, fmtDue(due)));
+  dh.append(document.createTextNode(" に判断できます"));
+  dh.append(el("div", null, chosenWait
+    ? `${waitLabel(active)}後（手動で選んだ）`
+    : `${waitLabel(active)}後（値段から自動）`));
 }
 $("#segWait").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  chosenWait = Number(b.dataset.h); paintWaitSeg();
+  chosenWait = b.dataset.w; paintWaitSeg();
 };
 $("#fPrice").oninput = () => { chosenWait = null; paintWaitSeg(); };
 $("#fName").oninput = () => {
@@ -539,7 +588,7 @@ $("#addSave").onclick = () => {
   if (!name) { $("#fName").focus(); $("#dupHint").textContent = "商品名だけは必要です"; return; }
   const p = $("#fPrice").value;
   addItem({ name, price: p === "" ? null : Number(p), url: $("#fUrl").value,
-            note: $("#fNote").value, waitHours: chosenWait });
+            note: $("#fNote").value, wait: chosenWait });
   closeSheets(); tab = "waiting"; syncTabs();
 };
 $("#fName").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#addSave").click(); });
